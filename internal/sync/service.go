@@ -3286,8 +3286,13 @@ func (s *Service) HandleFinishedBook(ctx context.Context, book models.Audiobooks
 			updateObj["started_at"] = finishedAt
 		}
 
+		// The update replaces the read, so an edition left out is cleared.
+		// Keep the read's own edition, or give a read without one the edition
+		// this book was matched to.
 		if latestUnfinishedRead.EditionID != nil {
 			updateObj["edition_id"] = *latestUnfinishedRead.EditionID
+		} else if matchedEditionID, parseErr := strconv.ParseInt(editionID, 10, 64); parseErr == nil && matchedEditionID != 0 {
+			updateObj["edition_id"] = matchedEditionID
 		}
 
 		s.debugRequestIntent(s.log, "Updating existing read status to mark as finished", map[string]interface{}{
@@ -4009,6 +4014,8 @@ func (s *Service) handleInProgressBook(ctx context.Context, userBookID int64, bo
 				}
 				if readStatusToUpdate.EditionID != nil {
 					closeObj["edition_id"] = *readStatusToUpdate.EditionID
+				} else if userBookEditionID != nil {
+					closeObj["edition_id"] = *userBookEditionID
 				}
 
 				_, closeErr := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{
@@ -4252,12 +4259,16 @@ func (s *Service) handleInProgressBook(ctx context.Context, userBookID int64, bo
 			log.Debug(fmt.Sprintf("Updating existing read status - progress difference (%s) >= min threshold (%.2f)", pDiff, mDiff), logCtx)
 		}
 
-		// A read's edition is never switched here. A read that has none (left
-		// by an older sync, or created by Hardcover itself) is an orphan:
-		// Hardcover derives the book's progress percentage from the read's
-		// edition, so the book shows 0% whatever its progress_seconds. Link
-		// such a read to the user book's edition.
-		if readStatusToUpdate.EditionID == nil && userBookEditionID != nil {
+		// update_user_book_read replaces the read: any column left out of the
+		// object is cleared, edition_id included. Hardcover derives the book's
+		// progress percentage from the read's edition, so a read that loses it
+		// shows 0% whatever its progress_seconds. Always send an edition: the
+		// read's own, so a read is never switched to another edition, or the
+		// user book's for a read that has none (left by an older sync, or
+		// created by Hardcover itself).
+		if readStatusToUpdate.EditionID != nil {
+			updateObj["edition_id"] = *readStatusToUpdate.EditionID
+		} else if userBookEditionID != nil {
 			updateObj["edition_id"] = *userBookEditionID
 		}
 

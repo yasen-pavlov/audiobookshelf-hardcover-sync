@@ -3,6 +3,7 @@ package sync
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/drallgood/audiobookshelf-hardcover-sync/internal/api/hardcover"
 	"github.com/drallgood/audiobookshelf-hardcover-sync/internal/models"
@@ -63,6 +64,121 @@ func TestHandleInProgressBook_OrphanReadIsLinkedToUserBookEdition(t *testing.T) 
 				assert.Equal(t, tt.expectEdition, updates[790]["edition_id"])
 			}
 			hc.AssertNotCalled(t, "InsertUserBookRead", mock.Anything, mock.Anything)
+		})
+	}
+}
+
+func TestHandleInProgressBook_ProgressUpdateKeepsTheReadsOwnEdition(t *testing.T) {
+	svc, hc := createTestService()
+
+	testBook := createTestBook("own-edition-book", "Test Book", "Test Author", "B08N5KWB9H", "")
+	testBook.Progress.CurrentTime = 300
+	testBook.Media.Duration = 1000
+	book := toAudiobookshelfBook(testBook)
+
+	// The read sits on the edition matched for this item, which is not the
+	// edition the user book points at.
+	const userBookID = int64(123)
+	readEdition := int64(999)
+	hc.On("GetUserBook", mock.Anything, "123").Return(&models.HardcoverBook{
+		ID:           "book-123",
+		EditionID:    "456",
+		BookStatusID: 2,
+	}, nil).Once()
+
+	progressSeconds := 100
+	hc.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: userBookID}).
+		Return([]hardcover.UserBookRead{
+			{ID: 790, ProgressSeconds: &progressSeconds, EditionID: &readEdition},
+		}, nil).Once()
+	updates := captureReadUpdates(hc)
+
+	require.NoError(t, svc.handleInProgressBook(context.Background(), userBookID, *book, book.ID+":999"))
+
+	require.Contains(t, updates, int64(790))
+	assert.Equal(t, int64(300), updates[790]["progress_seconds"])
+	assert.Equal(t, readEdition, updates[790]["edition_id"])
+}
+
+func TestHandleInProgressBook_ClosingStaleOrphanRereadLinksUserBookEdition(t *testing.T) {
+	svc, hc := createTestService()
+
+	testBook := createTestBook("stale-orphan-reread", "Shift", "Hugh Howey", "B0BKR7LNQ9", "")
+	testBook.Progress.CurrentTime = 20000
+	testBook.Media.Duration = 50000
+	testBook.Progress.StartedAt = time.Date(2026, time.April, 2, 12, 0, 0, 0, time.UTC).UnixMilli()
+	book := toAudiobookshelfBook(testBook)
+
+	const (
+		userBookID  = int64(7782662)
+		staleReadID = int64(5038810)
+	)
+	audioEdition := int64(32058624)
+	hc.On("GetUserBook", mock.Anything, "7782662").Return(&models.HardcoverBook{
+		ID:           "427963",
+		EditionID:    "32058624",
+		BookStatusID: 2,
+	}, nil).Once()
+
+	// An unfinished read without an edition that started before the latest
+	// finished audio read: it is closed and a new active read is created.
+	staleProgress, staleStarted := 1000, "2025-06-02"
+	priorStarted, priorFinished, priorProgress := "2025-06-01", "2025-06-10", 50000
+	hc.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: userBookID}).
+		Return([]hardcover.UserBookRead{
+			{ID: staleReadID, ProgressSeconds: &staleProgress, StartedAt: &staleStarted, EditionID: nil},
+			{ID: 2901494, StartedAt: &priorStarted, FinishedAt: &priorFinished, EditionID: &audioEdition, ProgressSeconds: &priorProgress, Progress: 100},
+		}, nil).Once()
+	hc.On("GetUserBookReads", mock.Anything, mock.Anything).Return([]hardcover.UserBookRead{}, nil)
+	hc.On("InsertUserBookRead", mock.Anything, mock.Anything).Return(999999, nil).Once()
+	updates := captureReadUpdates(hc)
+
+	require.NoError(t, svc.handleInProgressBook(context.Background(), userBookID, *book, book.ID+":32058624"))
+
+	require.Contains(t, updates, staleReadID)
+	assert.Equal(t, priorFinished, updates[staleReadID]["finished_at"])
+	assert.Equal(t, staleStarted, updates[staleReadID]["started_at"])
+	assert.Equal(t, audioEdition, updates[staleReadID]["edition_id"])
+	hc.AssertExpectations(t)
+}
+
+func TestHandleFinishedBook_ClosingAReadAlwaysSendsAnEdition(t *testing.T) {
+	ownEdition := int64(111)
+	for _, tt := range []struct {
+		name          string
+		readEdition   *int64
+		expectEdition int64
+	}{
+		{name: "read without edition gets the matched edition", readEdition: nil, expectEdition: 456},
+		{name: "read keeps its own edition", readEdition: &ownEdition, expectEdition: 111},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, hc := createTestService()
+			svc.config = createTestConfigForTests(true)
+
+			const userBookID = int64(123)
+			hc.On("GetUserBook", mock.Anything, "123").Return(&models.HardcoverBook{
+				ID:           "book-123",
+				UserBookID:   "123",
+				BookStatusID: 2,
+			}, nil)
+			hc.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: userBookID}).
+				Return([]hardcover.UserBookRead{{
+					ID:              1,
+					UserBookID:      userBookID,
+					StartedAt:       stringPointer("2023-01-01"),
+					ProgressSeconds: intPointer(1800),
+					EditionID:       tt.readEdition,
+				}}, nil)
+			hc.On("UpdateUserBookStatus", mock.Anything, mock.Anything).Return(nil)
+			updates := captureReadUpdates(hc)
+
+			book := convertTestBookToModel(createTestFinishedBook("finished-orphan", "Test Book", "Test Author", "B123456789", ""))
+			require.NoError(t, svc.HandleFinishedBook(context.Background(), book, "456", userBookID))
+
+			require.Contains(t, updates, int64(1))
+			assert.NotEmpty(t, updates[1]["finished_at"])
+			assert.Equal(t, tt.expectEdition, updates[1]["edition_id"])
 		})
 	}
 }
