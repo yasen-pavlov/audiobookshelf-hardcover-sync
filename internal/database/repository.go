@@ -742,6 +742,10 @@ func (r *Repository) UpdateUserConfig(profileID, audiobookshelfURL, audiobookshe
 		if len(syncConfig.Libraries.Exclude) > 0 {
 			finalSyncConfig.Libraries.Exclude = syncConfig.Libraries.Exclude
 		}
+		// The edit form always sends the region, empty when it was cleared, so take
+		// it as given. Leaving it out of this merge made the region settable only
+		// when a profile was created: every later edit silently kept the old value.
+		finalSyncConfig.AudnexusRegion = syncConfig.AudnexusRegion
 	}
 
 	// Serialize sync config

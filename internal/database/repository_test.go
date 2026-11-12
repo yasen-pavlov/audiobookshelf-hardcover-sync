@@ -2,6 +2,7 @@ package database
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -460,4 +461,38 @@ func TestMigrateLegacyLastSyncToLastAttemptedAtIdempotently(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, legacy, *state.LastAttemptedAt)
 	require.Nil(t, state.LastSuccessfulAt)
+}
+
+func TestUpdateUserConfigPersistsAudnexusRegion(t *testing.T) {
+	db, repo := newRepositoryForTest(t)
+	createTestProfile(t, db, "profile-a")
+	require.NoError(t, db.GetDB().Create(&SyncProfileConfig{
+		ProfileID:         "profile-a",
+		AudiobookshelfURL: "http://abs",
+		SyncConfig:        `{"sync_interval":"1h","process_unread_books":true}`,
+	}).Error)
+
+	storedRegion := func() string {
+		t.Helper()
+		var row SyncProfileConfig
+		require.NoError(t, db.GetDB().Where("profile_id = ?", "profile-a").First(&row).Error)
+		var cfg SyncConfigData
+		require.NoError(t, json.Unmarshal([]byte(row.SyncConfig), &cfg))
+		return cfg.AudnexusRegion
+	}
+	edit := func(region string) SyncConfigData {
+		return SyncConfigData{SyncInterval: "1h", ProcessUnreadBooks: true, AudnexusRegion: region}
+	}
+
+	// Setting the region on an existing profile is stored.
+	require.NoError(t, repo.UpdateUserConfig("profile-a", "", "", "", edit("de")))
+	require.Equal(t, "de", storedRegion())
+
+	// An update that carries no sync settings (URL or tokens only) leaves it alone.
+	require.NoError(t, repo.UpdateUserConfig("profile-a", "http://abs2", "", "", SyncConfigData{}))
+	require.Equal(t, "de", storedRegion())
+
+	// Clearing the field in the form clears the stored region.
+	require.NoError(t, repo.UpdateUserConfig("profile-a", "", "", "", edit("")))
+	require.Equal(t, "", storedRegion())
 }
