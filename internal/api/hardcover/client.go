@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hasura/go-graphql-client"
@@ -190,6 +191,7 @@ type Client struct {
 	currentUserMutex      sync.RWMutex
 	currentUserFetch      chan struct{}
 	rateLimiter           *util.RateLimiter
+	bareThrottle          atomic.Bool // a 429 without rate-limit guidance has not yet been followed by a success
 	maxRetries            int
 	retryDelay            time.Duration
 	userBookIDCache       cache.Cache[int, int]             // editionID -> userBookID
@@ -449,6 +451,37 @@ func isRetryableHTTPStatus(statusCode int) bool {
 	return statusCode == http.StatusTooManyRequests || (statusCode >= 500 && statusCode <= 599)
 }
 
+// hasRateLimitGuidance reports whether a response carries any of the headers
+// the rate limiter derives pacing or a pause from.
+func hasRateLimitGuidance(h http.Header) bool {
+	return h.Get("Retry-After") != "" || h.Get("RateLimit") != "" || h.Get("X-RateLimit-Remaining") != ""
+}
+
+// keepThrottleBackoffLocal confines the rate limiter's escalation for a bare
+// 429 to the retries of the throttled request.
+//
+// Hardcover can answer 429 with nothing but {"error":"Throttled"}: no
+// Retry-After and no rate-limit headers. The limiter then pauses and multiplies
+// its steady rate, and lowers the rate again only when a later response carries
+// quota headers. When none does, one throttle leaves every remaining request of
+// the sync paced at the escalated rate. The pause already makes the retry wait
+// out the throttle window, and the first successful response shows the window
+// has passed, so restore the configured rate then, unless that response gave
+// the limiter its own pacing.
+func (c *Client) keepThrottleBackoffLocal(resp *http.Response) {
+	guided := hasRateLimitGuidance(resp.Header)
+	switch {
+	case resp.StatusCode == http.StatusTooManyRequests:
+		if !guided {
+			c.bareThrottle.Store(true)
+		}
+	case resp.StatusCode < http.StatusBadRequest:
+		if c.bareThrottle.Swap(false) && !guided {
+			c.rateLimiter.RestoreConfiguredRate()
+		}
+	}
+}
+
 // GraphQLQuery executes a GraphQL query and unmarshals the response into the result parameter
 func (c *Client) GraphQLQuery(ctx context.Context, query string, variables map[string]interface{}, result interface{}) error {
 	if variables == nil {
@@ -595,6 +628,7 @@ func (c *Client) executeGraphQLOperation(ctx context.Context, op graphqlOperatio
 		// Process rate limit headers from EVERY response so the rate limiter
 		// can self-throttle proactively before hitting HTTP 429.
 		c.rateLimiter.WithRateLimitHeaders(resp)
+		c.keepThrottleBackoffLocal(resp)
 		releasePermit()
 
 		// Check for HTTP errors

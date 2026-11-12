@@ -313,6 +313,18 @@ func (r *RateLimiter) ResetRate() {
 	r.writeLogs([]rateLimiterLogEntry{logEntry})
 }
 
+// RestoreConfiguredRate returns steady pacing to the configured rate. Unlike
+// ResetRate it leaves an active pause and the backoff settings in place, so a
+// request still waiting out a backoff is not released early.
+func (r *RateLimiter) RestoreConfiguredRate() {
+	r.mu.Lock()
+	logEntry := r.setRate(r.minRate)
+	r.mu.Unlock()
+	if logEntry != nil {
+		r.writeLogs([]rateLimiterLogEntry{*logEntry})
+	}
+}
+
 func (r *RateLimiter) GetRate() time.Duration {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
