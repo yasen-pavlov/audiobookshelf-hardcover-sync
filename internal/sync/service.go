@@ -4252,8 +4252,14 @@ func (s *Service) handleInProgressBook(ctx context.Context, userBookID int64, bo
 			log.Debug(fmt.Sprintf("Updating existing read status - progress difference (%s) >= min threshold (%.2f)", pDiff, mDiff), logCtx)
 		}
 
-		// EditionID removed from update to prevent edition switching
-		// The read is already linked to the user book, we shouldn't change its edition
+		// A read's edition is never switched here. A read that has none (left
+		// by an older sync, or created by Hardcover itself) is an orphan:
+		// Hardcover derives the book's progress percentage from the read's
+		// edition, so the book shows 0% whatever its progress_seconds. Link
+		// such a read to the user book's edition.
+		if readStatusToUpdate.EditionID == nil && userBookEditionID != nil {
+			updateObj["edition_id"] = *userBookEditionID
+		}
 
 		// Update the read with the current progress
 		updateInput := hardcover.UpdateUserBookReadInput{
