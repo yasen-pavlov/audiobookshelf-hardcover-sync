@@ -1273,6 +1273,7 @@ func (s *Service) findOrCreateUserBookID(ctx context.Context, editionID, status 
 				reportProcessBookEditionCorrection(ctx, OutcomeFailed, "failed to correct Hardcover user book edition", edErr)
 			} else {
 				reportProcessBookEditionCorrection(ctx, OutcomeSynced, "corrected Hardcover user book edition", nil)
+				s.realignUserBookReads(ctx, logCtx, existingUserBookID, editionIDInt)
 			}
 		}
 
@@ -1395,6 +1396,60 @@ func (s *Service) findOrCreateUserBookID(ctx context.Context, editionID, status 
 	reportProcessBookUserBookCreation(ctx, OutcomeSynced, "created Hardcover user book", nil)
 
 	return userBookID64, nil
+}
+
+// realignUserBookReads moves a relinked user book's existing reads onto the
+// user book's new edition. Hardcover leaves them on the previous edition (or
+// on none), which strands them: the in-progress handler only updates reads on
+// the target edition, so it would add a second read next to the stranded one.
+//
+// Best-effort: a read that cannot be moved is logged and left as it is.
+func (s *Service) realignUserBookReads(ctx context.Context, log *logger.Logger, userBookID, editionID int64) {
+	reads, err := s.hardcover.GetUserBookReads(ctx, hardcover.GetUserBookReadsInput{UserBookID: userBookID})
+	if err != nil {
+		log.Warn("Could not list user book reads to re-align their edition", map[string]interface{}{
+			"error":        err.Error(),
+			"user_book_id": userBookID,
+		})
+		return
+	}
+
+	realigned := 0
+	for _, read := range reads {
+		if read.EditionID != nil && *read.EditionID == editionID {
+			continue
+		}
+		// update_user_book_read replaces the whole read: every column left out
+		// of the object is cleared, so carry the read's own values over.
+		object := map[string]interface{}{"edition_id": editionID}
+		if read.StartedAt != nil && *read.StartedAt != "" {
+			object["started_at"] = *read.StartedAt
+		}
+		if read.FinishedAt != nil && *read.FinishedAt != "" {
+			object["finished_at"] = *read.FinishedAt
+		}
+		if read.ProgressSeconds != nil {
+			object["progress_seconds"] = *read.ProgressSeconds
+		}
+		if _, err := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{
+			ID:     read.ID,
+			Object: object,
+		}); err != nil {
+			log.Warn("Failed to re-align user book read edition", map[string]interface{}{
+				"error":   err.Error(),
+				"read_id": read.ID,
+			})
+			continue
+		}
+		realigned++
+	}
+	if realigned > 0 {
+		log.Debug("Re-aligned user book reads to the corrected edition", map[string]interface{}{
+			"user_book_id":    userBookID,
+			"edition_id":      editionID,
+			"reads_realigned": realigned,
+		})
+	}
 }
 
 // findExistingUserBookForBook checks if there's already a user book for this book (any edition)
