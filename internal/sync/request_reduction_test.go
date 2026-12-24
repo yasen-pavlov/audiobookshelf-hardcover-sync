@@ -319,6 +319,9 @@ func TestProcessBookRefreshesReadsAfterCorrectingUserBookEdition(t *testing.T) {
 	book.Progress.CurrentTime = 300
 	hc.On("SearchBookByASIN", mock.Anything, "B0CORRECT1").Return(&models.HardcoverBook{ID: "100", EditionID: "200"}, nil).Once()
 	hc.On("GetEdition", mock.Anything, "200").Return(&models.Edition{ID: "200", BookID: "100"}, nil).Maybe()
+	hc.On("UpdateUserBookRead", mock.Anything, readUpdate(400, map[string]interface{}{
+		"edition_id": int64(200), "progress_seconds": 100,
+	})).Return(true, nil).Once()
 	hc.On("UpdateUserBookEdition", mock.Anything, 300, 200).Return(nil).Once()
 	freshEditionID := int64(200)
 	freshProgress := 100

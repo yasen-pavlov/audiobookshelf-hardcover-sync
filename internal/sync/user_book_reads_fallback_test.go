@@ -43,7 +43,7 @@ func TestProcessBookFallsBackWhenCombinedReadsQueryIsRejected(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			var combinedQueries, plainQueries, readQueries, progressWrites, editionWrites atomic.Int32
+			var combinedQueries, plainQueries, readQueries, progressWrites, editionWrites, readMoves atomic.Int32
 			currentEdition := atomic.Int64{}
 			currentEdition.Store(200)
 			if tc.correctEdition {
@@ -114,6 +114,15 @@ func TestProcessBookFallsBackWhenCombinedReadsQueryIsRejected(t *testing.T) {
 					currentEdition.Store(200)
 					data["update_user_book"] = map[string]interface{}{"id": 300, "error": nil}
 				case strings.Contains(req.Query, "UpdateUserBookRead("):
+					if currentEdition.Load() == 201 {
+						// The open read moves ahead of the user book.
+						readMoves.Add(1)
+						assert.Equal(t, map[string]interface{}{
+							"edition_id": float64(200), "started_at": "2025-01-01", "progress_seconds": float64(100),
+						}, req.Variables["object"])
+						data["update_user_book_read"] = map[string]interface{}{"id": 400, "error": nil}
+						break
+					}
 					progressWrites.Add(1)
 					assert.EqualValues(t, 200, currentEdition.Load(), "reads and progress must follow the edition correction")
 					assert.EqualValues(t, 400, req.Variables["id"])
@@ -176,14 +185,18 @@ func TestProcessBookFallsBackWhenCombinedReadsQueryIsRejected(t *testing.T) {
 			}
 			if tc.failure == "book" || tc.cancelCombined {
 				assert.Zero(t, readQueries.Load())
+			} else if tc.correctEdition && !tc.dryRun {
+				assert.EqualValues(t, 2, readQueries.Load(), "reads are requested to move the open one and again to update progress")
 			} else {
 				assert.EqualValues(t, 1, readQueries.Load())
 			}
 			assert.Equal(t, tc.wantProgressWrites, progressWrites.Load())
 			if tc.correctEdition && !tc.dryRun {
 				assert.EqualValues(t, 1, editionWrites.Load())
+				assert.EqualValues(t, 1, readMoves.Load())
 			} else {
 				assert.Zero(t, editionWrites.Load())
+				assert.Zero(t, readMoves.Load())
 			}
 		})
 	}

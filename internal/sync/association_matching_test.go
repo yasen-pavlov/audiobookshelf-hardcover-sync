@@ -1394,6 +1394,7 @@ func TestProcessBookStopsWhenSavedEditionCorrectionFails(t *testing.T) {
 	mockClient.On("GetUserBook", mock.Anything, "9021").Return(&models.HardcoverBook{
 		ID: "901", EditionID: "903",
 	}, nil).Once()
+	mockClient.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: 9021}).Return([]hardcover.UserBookRead{}, nil).Once()
 	mockClient.On("UpdateUserBookEdition", mock.Anything, 9021, 902).Return(errors.New("permission denied")).Once()
 	client := &associationLookupClient{
 		MockHardcoverClient: mockClient,
@@ -1410,7 +1411,6 @@ func TestProcessBookStopsWhenSavedEditionCorrectionFails(t *testing.T) {
 	_, checkpointExists := svc.state.GetBookState(book.ID + ":902")
 	assert.True(t, checkpointExists)
 	assert.Equal(t, OutcomeFailed, recordedOutcome(svc, book.ID).Outcome)
-	mockClient.AssertNotCalled(t, "GetUserBookReads", mock.Anything, mock.Anything)
 	mockClient.AssertNotCalled(t, "InsertUserBookRead", mock.Anything, mock.Anything)
 	mockClient.AssertExpectations(t)
 }

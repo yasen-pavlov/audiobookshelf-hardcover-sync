@@ -376,6 +376,7 @@ func TestFindOrCreateUserBookIDUpdatesOperationSnapshotAfterEditionCorrection(t 
 	mockClient.On("GetEdition", mock.Anything, "456").Return(targetEdition, nil).Once()
 	mockClient.On("GetUserBook", mock.Anything, "789").Return(existing, nil).Once()
 	mockClient.On("UpdateUserBookEdition", mock.Anything, 789, 456).Return(nil).Once()
+	mockClient.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: 789}).Return([]hardcover.UserBookRead{}, nil).Once()
 	ctx := withOperationUserBookSnapshots(context.Background())
 
 	userBookID, err := svc.findOrCreateUserBookID(ctx, "456", "IN_PROGRESS")
@@ -429,6 +430,7 @@ func TestFindOrCreateUserBookIDInvalidatesPersistentSnapshotWhenEditionCorrectio
 	svc.userBookCache.SetByUserBook(789, stale)
 	mockClient.On("GetEdition", mock.Anything, "456").Return(targetEdition, nil).Once()
 	mockClient.On("GetUserBook", mock.Anything, "789").Return(stale, nil).Once()
+	mockClient.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: 789}).Return([]hardcover.UserBookRead{}, nil).Once()
 	mockClient.On("UpdateUserBookEdition", mock.Anything, 789, 456).Return(errors.New("write failed")).Once()
 	ctx := withOperationUserBookSnapshots(context.Background())
 

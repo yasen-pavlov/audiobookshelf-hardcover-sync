@@ -1590,7 +1590,7 @@ func (s *Service) findOrCreateUserBookIDWithEdition(ctx context.Context, edition
 			if s.config.Sync.DryRun {
 				reportProcessBookEditionCorrection(ctx, OutcomeWouldSync, "would correct Hardcover user book edition", nil)
 				setOperationUserBookSnapshot(ctx, int(existingUserBookID), existingUB)
-			} else if edErr := s.hardcover.UpdateUserBookEdition(ctx, int(existingUserBookID), int(editionIDInt)); edErr != nil {
+			} else if edErr := s.correctUserBookEdition(ctx, existingUB, existingUserBookID, editionIDInt, existingReads, readsFetched); edErr != nil {
 				if s.userBookCache != nil {
 					s.userBookCache.InvalidateByUserBook(int(existingUserBookID))
 				}
@@ -1598,7 +1598,7 @@ func (s *Service) findOrCreateUserBookIDWithEdition(ctx context.Context, edition
 					"error": edErr.Error(),
 				})
 				reportProcessBookEditionCorrection(ctx, OutcomeFailed, "failed to correct Hardcover user book edition", edErr)
-				return 0, withEditionBoundMutation(fmt.Errorf("failed to update user book edition: %w", edErr), editionID)
+				return 0, fmt.Errorf("failed to update user book edition: %w", edErr)
 			} else {
 				reportProcessBookEditionCorrection(ctx, OutcomeSynced, "corrected Hardcover user book edition", nil)
 				snapshot := *existingUB
@@ -1750,6 +1750,77 @@ func userBookReadObject(read *hardcover.UserBookRead) map[string]interface{} {
 		object["progress_pages"] = *read.ProgressPages
 	}
 	return object
+}
+
+// correctUserBookEdition moves a user book to editionID, the open audio read
+// that sync would continue first. Hardcover leaves the reads on the previous
+// edition (or on none), which strands that read: the in-progress handler only
+// updates reads on the target edition, so it would add a second one next to it.
+//
+// An error leaves the user book on its old edition, so the next run comes back
+// here and finds a read that was already moved on the target edition.
+func (s *Service) correctUserBookEdition(ctx context.Context, userBook *models.HardcoverBook, userBookID, editionID int64, reads []hardcover.UserBookRead, readsFetched bool) error {
+	mutationEditionID := strconv.FormatInt(editionID, 10)
+	if !s.config.Sync.PreserveDNF || !s.isBookDNF(userBook) {
+		if !readsFetched {
+			var err error
+			reads, err = s.hardcover.GetUserBookReads(ctx, hardcover.GetUserBookReadsInput{UserBookID: userBookID})
+			if err != nil {
+				return fmt.Errorf("failed to get reads to move to the edition: %w", err)
+			}
+		}
+		// Without a previous edition this is zero, which no read has.
+		previousEditionID, _ := strconv.ParseInt(userBook.EditionID, 10, 64)
+		if read := openReadToMove(reads, previousEditionID, editionID); read != nil {
+			object := userBookReadObject(read)
+			object["edition_id"] = editionID
+			if _, err := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{ID: read.ID, Object: object}); err != nil {
+				return withEditionBoundMutation(fmt.Errorf("failed to move read %d to the edition: %w", read.ID, err), mutationEditionID)
+			}
+		}
+	}
+	return withEditionBoundMutation(s.hardcover.UpdateUserBookEdition(ctx, int(userBookID), int(editionID)), mutationEditionID)
+}
+
+// openReadToMove returns the one read that follows its user book from
+// previousEditionID to editionID, or nil: the furthest open read on the
+// previous edition or on none.
+//
+// Nothing moves once the edition has a read of its own. Sync continues an open
+// one, and a second would be taken for its duplicate; next to a finished one,
+// findStaleRereadDate could take the moved read for a stale reread and close it.
+//
+// Finished reads are history of the edition that was read. A read with pages
+// belongs to a print or ebook copy, and one with only a progress fraction would
+// lose it, because an update cannot send the fraction.
+func openReadToMove(reads []hardcover.UserBookRead, previousEditionID, editionID int64) *hardcover.UserBookRead {
+	var furthest *hardcover.UserBookRead
+	furthestSeconds := 0
+	for i := range reads {
+		read := &reads[i]
+		if read.EditionID != nil {
+			if *read.EditionID == editionID {
+				return nil
+			}
+			if *read.EditionID != previousEditionID {
+				continue
+			}
+		}
+		if read.FinishedAt != nil && *read.FinishedAt != "" {
+			continue
+		}
+		if read.ProgressPages != nil || (read.ProgressSeconds == nil && read.Progress > 0) {
+			continue
+		}
+		seconds := 0
+		if read.ProgressSeconds != nil {
+			seconds = *read.ProgressSeconds
+		}
+		if furthest == nil || seconds > furthestSeconds {
+			furthest, furthestSeconds = read, seconds
+		}
+	}
+	return furthest
 }
 
 type hardcoverEditionSnapshotUserBookClient interface {
