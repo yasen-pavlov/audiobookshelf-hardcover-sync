@@ -277,8 +277,8 @@ func TestActiveProgressOnlyUnreadDoesNotMarkWantToReadWhenUnreadDisabled(t *test
 }
 
 // TestActiveProgressOnlyExistingOpenReadAdvances confirms an existing unfinished
-// read on the verified edition advances its progress_seconds only, with no date,
-// status, or edition change.
+// read on the verified edition advances its progress_seconds only: its edition
+// and start date are sent back unchanged, and the status is left alone.
 func TestActiveProgressOnlyExistingOpenReadAdvances(t *testing.T) {
 	svc, client := createTestService()
 	enableActiveProgressOnly(svc)
@@ -308,17 +308,18 @@ func TestActiveProgressOnlyExistingOpenReadAdvances(t *testing.T) {
 	client.On("GetUserBookReads", mock.Anything, hardcover.GetUserBookReadsInput{UserBookID: 903}).Return([]hardcover.UserBookRead{
 		{ID: 501, UserBookID: 903, Progress: 25, ProgressSeconds: intPointer(900), StartedAt: stringPointer("2026-01-01"), EditionID: int64Pointer(902)},
 	}, nil).Times(2)
-	// The continuation sends only progress_seconds; no date, status, or edition.
-	client.On("UpdateUserBookRead", mock.Anything, mock.MatchedBy(func(input hardcover.UpdateUserBookReadInput) bool {
-		return input.ID == 501 && len(input.Object) == 1
-	})).Return(true, nil).Once()
+	// The mutation replaces the read, so its other columns go along unchanged.
+	wantUpdate := readUpdate(501, map[string]interface{}{
+		"edition_id":       int64(902),
+		"started_at":       "2026-01-01",
+		"progress_seconds": 1800,
+	})
+	client.On("UpdateUserBookRead", mock.Anything, wantUpdate).Return(true, nil).Once()
 
 	up := activeProgressUserProgress(book.ID, 1800)
 	require.NoError(t, svc.processBook(context.Background(), book, up))
 
-	client.AssertCalled(t, "UpdateUserBookRead", mock.Anything, mock.MatchedBy(func(input hardcover.UpdateUserBookReadInput) bool {
-		return input.ID == 501 && len(input.Object) == 1
-	}))
+	client.AssertCalled(t, "UpdateUserBookRead", mock.Anything, wantUpdate)
 	client.AssertNotCalled(t, "InsertUserBookRead", mock.Anything, mock.Anything)
 	client.AssertNotCalled(t, "CreateUserBook", mock.Anything, mock.Anything, mock.Anything)
 	client.AssertNotCalled(t, "UpdateUserBookStatus", mock.Anything, mock.Anything)

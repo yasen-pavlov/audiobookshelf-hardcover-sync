@@ -3209,7 +3209,7 @@ func TestCreateEditionFromDraftResyncUsesConcreteClients(t *testing.T) {
 	updateObject, ok := updatedRead.Variables["object"].(map[string]interface{})
 	require.True(t, ok)
 	require.EqualValues(t, 300, updateObject["progress_seconds"])
-	require.NotContains(t, updateObject, "edition_id", "resync must retain the existing read's edition")
+	require.EqualValues(t, 84, updateObject["edition_id"], "resync must retain the existing read's edition")
 
 	stored, err := statepkg.LoadState(editionCreateProfileStatePath(fixture))
 	require.NoError(t, err)

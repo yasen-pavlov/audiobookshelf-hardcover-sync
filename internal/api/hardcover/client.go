@@ -1369,6 +1369,7 @@ const getUserBookWithReadsQuery = `
 				user_book_id
 				progress
 				progress_seconds
+				progress_pages
 				started_at
 				finished_at
 				edition_id
@@ -2122,6 +2123,7 @@ type DatesReadInput struct {
 	ID              *int64  `json:"id,omitempty"`
 	StartedAt       *string `json:"started_at,omitempty"`
 	ProgressSeconds *int    `json:"progress_seconds,omitempty"`
+	ProgressPages   *int    `json:"progress_pages,omitempty"`
 	ReadingFormatID *int    `json:"reading_format_id,omitempty"`
 }
 
@@ -2336,6 +2338,7 @@ type UserBookRead struct {
 	UserBookID      int64   `json:"user_book_id"`
 	Progress        float64 `json:"progress"`
 	ProgressSeconds *int    `json:"progress_seconds"`
+	ProgressPages   *int    `json:"progress_pages"`
 	StartedAt       *string `json:"started_at"`
 	FinishedAt      *string `json:"finished_at"`
 	EditionID       *int64  `json:"edition_id"`
@@ -2362,6 +2365,7 @@ func (c *Client) GetUserBookReads(ctx context.Context, input GetUserBookReadsInp
             user_book_id
             progress
             progress_seconds
+            progress_pages
             started_at
             finished_at
             edition_id
@@ -2396,6 +2400,7 @@ func (c *Client) GetUserBookReads(ctx context.Context, input GetUserBookReadsInp
         user_book_id
         progress
         progress_seconds
+        progress_pages
         started_at
         finished_at
         edition_id
@@ -2633,6 +2638,9 @@ func (c *Client) UpdateUserBookRead(ctx context.Context, input UpdateUserBookRea
 	}
 	if datesReadInput.ProgressSeconds != nil {
 		updateObjMap["progress_seconds"] = datesReadInput.ProgressSeconds
+	}
+	if datesReadInput.ProgressPages != nil {
+		updateObjMap["progress_pages"] = datesReadInput.ProgressPages
 	}
 
 	// Define the result type

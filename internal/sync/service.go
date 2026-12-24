@@ -1728,6 +1728,30 @@ func (s *Service) findOrCreateUserBookIDWithEdition(ctx context.Context, edition
 	return userBookID64, nil
 }
 
+// userBookReadObject returns the update_user_book_read object that leaves read
+// as it is. The mutation replaces the read: a column left out of the object is
+// cleared. An update must therefore start from the read's own values and
+// override only what it means to change.
+func userBookReadObject(read *hardcover.UserBookRead) map[string]interface{} {
+	object := make(map[string]interface{}, 5)
+	if read.EditionID != nil {
+		object["edition_id"] = *read.EditionID
+	}
+	if read.StartedAt != nil && *read.StartedAt != "" {
+		object["started_at"] = *read.StartedAt
+	}
+	if read.FinishedAt != nil && *read.FinishedAt != "" {
+		object["finished_at"] = *read.FinishedAt
+	}
+	if read.ProgressSeconds != nil {
+		object["progress_seconds"] = *read.ProgressSeconds
+	}
+	if read.ProgressPages != nil {
+		object["progress_pages"] = *read.ProgressPages
+	}
+	return object
+}
+
 type hardcoverEditionSnapshotUserBookClient interface {
 	GetUserBookIDWithEdition(context.Context, int, *models.Edition) (int, error)
 	CreateUserBookWithEdition(context.Context, string, string, *models.Edition) (string, error)
@@ -3987,8 +4011,16 @@ func (s *Service) HandleFinishedBook(ctx context.Context, book models.Audiobooks
 			updateObj["started_at"] = finishedDate
 		}
 
+		// The update replaces the read, so an edition left out is cleared.
+		// Keep the read's own edition, or give a read without one the edition
+		// this book was matched to.
 		if latestUnfinishedRead.EditionID != nil {
 			updateObj["edition_id"] = *latestUnfinishedRead.EditionID
+		} else if matchedEditionID, parseErr := strconv.ParseInt(editionID, 10, 64); parseErr == nil && matchedEditionID > 0 {
+			updateObj["edition_id"] = matchedEditionID
+		}
+		if latestUnfinishedRead.ProgressPages != nil {
+			updateObj["progress_pages"] = *latestUnfinishedRead.ProgressPages
 		}
 
 		s.debugRequestIntent(s.log, "Updating existing read status to mark as finished", map[string]interface{}{
@@ -4253,7 +4285,9 @@ func (s *Service) restoreFinishedReadDates(ctx context.Context, userBookID int64
 		if date != "" {
 			finishedAt = date
 		}
-		if _, err := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{ID: id, Object: map[string]interface{}{"finished_at": finishedAt}}); err != nil {
+		object := userBookReadObject(&read)
+		object["finished_at"] = finishedAt
+		if _, err := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{ID: id, Object: object}); err != nil {
 			return fmt.Errorf("restore finished date for read %d: %w", id, err)
 		}
 		wrote = true
@@ -4443,7 +4477,8 @@ func (s *Service) handleInProgressBook(ctx context.Context, userBookID int64, bo
 	}
 	var userBookEditionID *int64
 	if hcBook != nil && hcBook.EditionID != "" {
-		if parsed, parseErr := strconv.ParseInt(hcBook.EditionID, 10, 64); parseErr == nil {
+		// The client reports a user book without an edition as "0".
+		if parsed, parseErr := strconv.ParseInt(hcBook.EditionID, 10, 64); parseErr == nil && parsed > 0 {
 			userBookEditionID = &parsed
 		}
 	}
@@ -4857,6 +4892,11 @@ func (s *Service) handleInProgressBook(ctx context.Context, userBookID int64, bo
 				}
 				if readStatusToUpdate.EditionID != nil {
 					closeObj["edition_id"] = *readStatusToUpdate.EditionID
+				} else if userBookEditionID != nil {
+					closeObj["edition_id"] = *userBookEditionID
+				}
+				if readStatusToUpdate.ProgressPages != nil {
+					closeObj["progress_pages"] = *readStatusToUpdate.ProgressPages
 				}
 
 				_, closeErr := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{
@@ -5096,8 +5136,18 @@ func (s *Service) handleInProgressBook(ctx context.Context, userBookID int64, bo
 			log.Debug(fmt.Sprintf("Updating existing read status - progress difference (%s) >= min threshold (%.2f)", pDiff, mDiff), logCtx)
 		}
 
-		// EditionID removed from update to prevent edition switching
-		// The read is already linked to the user book, we shouldn't change its edition
+		// The update replaces the read, so an edition left out is cleared, and
+		// Hardcover then shows the book at 0% whatever its progress_seconds.
+		// Send the read's own edition, so a read is never switched to another
+		// one, or the user book's for a read that has none.
+		if readStatusToUpdate.EditionID != nil {
+			updateObj["edition_id"] = *readStatusToUpdate.EditionID
+		} else if userBookEditionID != nil {
+			updateObj["edition_id"] = *userBookEditionID
+		}
+		if readStatusToUpdate.ProgressPages != nil {
+			updateObj["progress_pages"] = *readStatusToUpdate.ProgressPages
+		}
 
 		// Update the read with the current progress
 		updateInput := hardcover.UpdateUserBookReadInput{

@@ -98,6 +98,7 @@ func TestFinishedDateRestorationAcrossStatusAndRestart(t *testing.T) {
 						if id == 11 {
 							row["progress_seconds"] = nil
 							row["started_at"] = "2023-01-01"
+							row["edition_id"] = 111
 						}
 						rows = append(rows, row)
 					}
@@ -139,7 +140,9 @@ func TestFinishedDateRestorationAcrossStatusAndRestart(t *testing.T) {
 						return
 					}
 					if tc.unfinished && int64(req.Variables["id"].(float64)) == 11 {
-						require.Equal(t, map[string]interface{}{"finished_at": nil}, req.Variables["object"], "restoration must preserve the unfinished read's start and progress")
+						require.Equal(t, map[string]interface{}{
+							"finished_at": nil, "started_at": "2023-01-01", "edition_id": float64(111),
+						}, req.Variables["object"], "restoration must preserve the unfinished read's start, edition and progress")
 					}
 					if fail != "mismatch" {
 						date, _ := req.Variables["object"].(map[string]interface{})["finished_at"].(string)

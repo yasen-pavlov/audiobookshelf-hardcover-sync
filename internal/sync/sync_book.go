@@ -760,9 +760,10 @@ func (s *Service) decideActiveProgress(
 }
 
 // updateActiveReadProgressOnly advances the unfinished read on the verified
-// edition with progress_seconds only. It sends no date, status, or edition
-// field and never rewrites user_book.edition_id. It returns true when a write
-// was sent.
+// edition and changes only its progress_seconds. The mutation replaces the
+// read, so the object carries the read's own edition and dates unchanged. It
+// sends no status and never rewrites user_book.edition_id. It returns true when
+// a write was sent.
 func (s *Service) updateActiveReadProgressOnly(ctx context.Context, book models.AudiobookshelfBook, userBookID int64, editionID string, session models.AudiobookshelfListeningSession) (bool, error) {
 	targetEditionID, _ := strconv.ParseInt(editionID, 10, 64)
 	readStatuses, err := s.getUserBookReads(ctx, userBookID)
@@ -787,10 +788,11 @@ func (s *Service) updateActiveReadProgressOnly(ctx context.Context, book models.
 		reportProcessBookOutcome(ctx, OutcomeWouldSync, "would update Hardcover read progress_seconds")
 		return true, nil
 	}
-	progressSeconds := int(session.CurrentTime)
+	object := userBookReadObject(openRead)
+	object["progress_seconds"] = int(session.CurrentTime)
 	if _, err := s.hardcover.UpdateUserBookRead(ctx, hardcover.UpdateUserBookReadInput{
 		ID:     openRead.ID,
-		Object: map[string]interface{}{"progress_seconds": progressSeconds},
+		Object: object,
 	}); err != nil {
 		return false, err
 	}
