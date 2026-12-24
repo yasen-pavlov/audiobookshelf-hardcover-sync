@@ -59,6 +59,10 @@ type RateLimiter struct {
 	jitterFactor    float64
 	scheduleChanged chan struct{}
 
+	// rateBeforeThrottle is the steady rate that a client-selected backoff
+	// replaced, or zero when none is in effect.
+	rateBeforeThrottle time.Duration
+
 	// Daily limit tracking from IETF RateLimit headers
 	dailyRemaining    int
 	dailyLimit        int
@@ -297,8 +301,8 @@ func (r *RateLimiter) OnRateLimit(retryAfter time.Duration) time.Duration {
 		return backoff
 	}
 
-	// Without server guidance, use exponential backoff. A subsequent healthy
-	// rate-limit response restores the configured rate.
+	// Without server guidance, use exponential backoff. The next successful
+	// response ends it.
 	backoff := r.applyExponentialBackoff()
 
 	// Log the rate limit event with detailed information
@@ -326,6 +330,7 @@ func (r *RateLimiter) ResetRate() {
 	scheduleChanged := r.rate != r.minRate || !r.backoffUntil.IsZero()
 	// Reset to the rate configured for this limiter, not the package default.
 	r.rate = r.minRate
+	r.rateBeforeThrottle = 0
 	// Reset the backoff period
 	r.backoffUntil = time.Time{}
 	r.dailyPauseUntil = time.Time{}
@@ -556,6 +561,18 @@ func (r *RateLimiter) applyRateLimitHeaders(resp *http.Response) (logs []rateLim
 
 	// Fall back to legacy X-RateLimit-* headers.
 	logs = append(logs, r.applyLegacyHeaders(resp.Header)...)
+
+	// Hardcover can throttle, and then recover, without sending any quota
+	// headers. A success admitted after the backoff shows the throttle window
+	// has passed, so undo the slowdown instead of pacing the rest of the run at
+	// it. A success during the pause belongs to a request sent before the
+	// throttle and proves nothing. Quota headers that set a rate above have
+	// already cleared rateBeforeThrottle.
+	if r.rateBeforeThrottle > 0 && resp.StatusCode < http.StatusBadRequest && !time.Now().Before(r.backoffUntil) {
+		if logEntry := r.setRate(r.rateBeforeThrottle); logEntry != nil {
+			logs = append(logs, *logEntry)
+		}
+	}
 	return logs
 }
 
@@ -975,13 +992,19 @@ func boundedSecondsRate(windowSeconds, quota int, maxDuration time.Duration) tim
 }
 
 // applyExponentialBackoff increases pacing and installs a client-selected pause
-// without shortening an existing authoritative pause.
+// without shortening an existing authoritative pause. It remembers the pace it
+// replaces, across repeated throttles, for the first success to restore.
 func (r *RateLimiter) applyExponentialBackoff() time.Duration {
+	steadyRate := r.rateBeforeThrottle
+	if steadyRate == 0 {
+		steadyRate = r.rate
+	}
 	backoff := r.exponentialBackoff(r.rate)
 	// A backoff never lowers the rate, so setRate cannot return its "pacing
 	// recovered" log entry here; the result is intentionally discarded. Handle
 	// it if exponentialBackoff can ever return a rate below the current one.
 	r.setRate(backoff)
+	r.rateBeforeThrottle = steadyRate
 
 	until := time.Now().Add(backoff)
 	if until.After(r.backoffUntil) {
@@ -1029,6 +1052,7 @@ func (r *RateLimiter) applyPause(delay, maxDelay time.Duration) time.Duration {
 // every response, so authoritative healthy quota data restores the configured
 // rate after a temporary slowdown.
 func (r *RateLimiter) setRate(rate time.Duration) *rateLimiterLogEntry {
+	r.rateBeforeThrottle = 0
 	if rate < r.minRate {
 		rate = r.minRate
 	}

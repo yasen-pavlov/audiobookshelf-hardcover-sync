@@ -1180,3 +1180,81 @@ func TestRateLimiterReportsOnlyAnActiveDailyQuotaPacingWait(t *testing.T) {
 	}})
 	assert.False(t, rl.DailyQuotaConstrainingAdmission(), "a refreshed healthy daily bucket restores ordinary pacing")
 }
+
+func bareThrottleResponse() *http.Response {
+	return &http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{}}
+}
+
+func bareSuccessResponse() *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{}}
+}
+
+// A throttle without quota headers slows requests until one admitted after the
+// pause succeeds. The pause itself runs its full length.
+func TestWithRateLimitHeaders_BareThrottleEndsWithTheFirstSuccessAfterThePause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const rate = time.Second
+		rl := NewRateLimiter(rate, 2, nil)
+		rl.SetBackoffFactor(4)
+		rl.SetJitterFactor(0)
+
+		start := time.Now()
+		rl.WithRateLimitHeaders(bareThrottleResponse())
+		rl.WithRateLimitHeaders(bareThrottleResponse())
+		require.Equal(t, 16*rate, rl.GetRate(), "repeated throttles keep escalating")
+
+		// A request sent before the throttle can still succeed during the pause.
+		rl.WithRateLimitHeaders(bareSuccessResponse())
+		assert.Equal(t, 16*rate, rl.GetRate())
+
+		release, err := rl.Acquire(context.Background())
+		require.NoError(t, err)
+		release()
+		assert.GreaterOrEqual(t, time.Since(start), 16*rate, "the pause must not be shortened")
+
+		rl.WithRateLimitHeaders(&http.Response{StatusCode: http.StatusBadGateway, Header: http.Header{}})
+		assert.Equal(t, 16*rate, rl.GetRate(), "a server error does not show that the throttle ended")
+
+		rl.WithRateLimitHeaders(bareSuccessResponse())
+		assert.Equal(t, rate, rl.GetRate())
+	})
+}
+
+func TestWithRateLimitHeaders_BareThrottleKeepsDailyQuotaPacing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rl := NewRateLimiter(time.Second, 1, nil)
+		rl.SetBackoffFactor(4)
+		rl.SetJitterFactor(0)
+		rl.WithRateLimitHeaders(&http.Response{StatusCode: http.StatusOK, Header: http.Header{
+			"Ratelimit":        {`"daily";r=40;t=3600`},
+			"Ratelimit-Policy": {`"daily";q=5000;w=86400`},
+		}})
+		const dailyPace = 90 * time.Second
+		require.Equal(t, dailyPace, rl.GetRate())
+
+		rl.WithRateLimitHeaders(bareThrottleResponse())
+		require.Greater(t, rl.GetRate(), dailyPace)
+		time.Sleep(rl.GetRate())
+		rl.WithRateLimitHeaders(bareSuccessResponse())
+
+		assert.Equal(t, dailyPace, rl.GetRate(), "the low daily quota still sets the pace")
+	})
+}
+
+func TestWithRateLimitHeaders_BareThrottleKeepsDailyQuotaPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rl := NewRateLimiter(time.Second, 1, nil)
+		start := time.Now()
+		rl.WithRateLimitHeaders(bareThrottleResponse())
+		rl.WithRateLimitHeaders(&http.Response{StatusCode: http.StatusTooManyRequests, Header: http.Header{
+			"Ratelimit": {`"daily";r=0;t=3600`},
+		}})
+		rl.WithRateLimitHeaders(bareSuccessResponse())
+		require.True(t, rl.DailyQuotaPaused())
+
+		release, err := rl.Acquire(context.Background())
+		require.NoError(t, err)
+		release()
+		assert.GreaterOrEqual(t, time.Since(start), time.Hour)
+	})
+}
